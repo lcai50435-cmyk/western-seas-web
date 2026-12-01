@@ -286,6 +286,13 @@
       }
 
       var buildUrl = "Build";
+      // 混合托管：页面在 GitHub Pages 时，大文件（data/wasm）走阿里云 OSS（国内加速）。
+      // 本地/局域网/纯 OSS 部署仍用相对路径。
+      var isLocal = ["localhost", "127.0.0.1"].indexOf(location.hostname) !== -1 ||
+                    location.protocol === "file:";
+      if (!isLocal) {
+        buildUrl = "https://xiyang.oss-cn-beijing.aliyuncs.com/handbook/Build";
+      }
       var loaderUrl = buildUrl + "/b23dd96997961653e2825455633aac82.loader.js";
       var config = {
         dataUrl: buildUrl + "/9961902391cf2880df9b61c84ccf42d6.data.unityweb",
