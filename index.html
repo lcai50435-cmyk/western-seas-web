@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#efe4cf">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>西洋手账 · 扫码漫游</title>
+  <link rel="icon" type="image/png" href="TemplateData/favicon.png">
+  <link rel="stylesheet" href="TemplateData/style.css">
+</head>
+<body>
+  <div id="app">
+    <canvas id="unity-canvas" width="1125" height="2436" tabindex="-1"></canvas>
+
+    <section id="entry" class="screen" aria-live="polite">
+      <div class="paper-card">
+        <div class="seal" aria-hidden="true">西</div>
+        <h1>西洋手账</h1>
+        <p class="subtitle">沿海上丝路，翻一册旧手账</p>
+        <div class="rule" aria-hidden="true"></div>
+
+        <p class="loading-title" id="loading-title">正在展开手账<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>
+        <div class="progress" id="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="progress-fill"></div>
+        </div>
+        <p class="progress-text"><span id="progress-percent">0</span>%</p>
+        <p class="hint" id="loading-hint">首次加载需下载游戏资源，请保持网络连接</p>
+        <p class="wechat-hint" id="wechat-loading-hint" hidden>微信内如无法加载，请点右上角 ··· → 在浏览器打开</p>
+
+        <div id="start-wrap" hidden>
+          <button id="start-button" type="button">轻触展开</button>
+          <p class="hint">建议竖屏 · 佩戴耳机</p>
+          <p class="wechat-hint" id="wechat-start-hint" hidden>微信内如遇无声/黑屏，请点右上角 ··· → 在浏览器打开</p>
+        </div>
+
+        <p class="version">v1.1</p>
+      </div>
+    </section>
+
+    <section id="ending" class="screen" hidden>
+      <div class="paper-card">
+        <div class="seal" aria-hidden="true">西</div>
+        <h1>手账已合上</h1>
+        <p class="subtitle">愿这阵海风，送你回到岸上</p>
+        <div class="rule" aria-hidden="true"></div>
+        <button id="again-button" type="button">再翻一次</button>
+        <button id="back-button" class="ghost" type="button">返回上一页</button>
+        <p class="hint" id="ending-hint">若无法返回，请直接关闭浏览器标签页</p>
+      </div>
+    </section>
+
+    <section id="error" class="screen" hidden>
+      <div class="paper-card">
+        <div class="seal" aria-hidden="true">西</div>
+        <h1>展卷失败</h1>
+        <p class="subtitle" id="error-message">请检查网络后重试</p>
+        <div class="rule" aria-hidden="true"></div>
+        <button id="reload-button" type="button">重新展开</button>
+        <p class="hint">若在微信内打开，请点右上角 ··· → 在浏览器打开后重试</p>
+      </div>
+    </section>
+
+    <div id="rotate" aria-hidden="true">
+      <div class="rotate-mark">西</div>
+      <p>请将手机竖屏</p>
+      <span>这册手账按竖屏装订</span>
+    </div>
+
+    <div id="unity-warning"></div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // 在 Unity 创建 AudioContext 之前接管构造器，保留实例用于用户手势解锁。
+      // 移动浏览器（尤其 iOS）要求 AudioContext 在用户手势中 resume，
+      // 否则 BGM/音效会一直是 suspended。
+      var audioContexts = [];
+      (function () {
+        function wrap(name) {
+          var Original = window[name];
+          if (!Original) return;
+          try {
+            window[name] = new Proxy(Original, {
+              construct: function (target, args) {
+                var ctx = Reflect.construct(target, args);
+                audioContexts.push(ctx);
+                return ctx;
+              }
+            });
+          } catch (e) {
+            // 极旧浏览器不支持 Proxy 时保持原构造器；Unity 仍可尝试自行恢复
+          }
+        }
+        wrap("AudioContext");
+        wrap("webkitAudioContext");
+      })();
+
+      function unlockAudio() {
+        for (var i = 0; i < audioContexts.length; i++) {
+          var ctx = audioContexts[i];
+          try {
+            if (ctx.state === "suspended") ctx.resume();
+            if (!ctx.__wsUnlocked) {
+              // iOS 某些版本要求手势中真正播放一个声音；播放 1 帧静音即可。
+              var buffer = ctx.createBuffer(1, 1, 22050);
+              var source = ctx.createBufferSource();
+              source.buffer = buffer;
+              source.connect(ctx.destination);
+              source.start(0);
+              ctx.__wsUnlocked = true;
+            }
+          } catch (e) {
+            // 忽略单个实例失败；后续手势/Unity 仍可继续尝试
+          }
+        }
+      }
+
+      function suspendAudio() {
+        for (var i = 0; i < audioContexts.length; i++) {
+          try { audioContexts[i].suspend(); } catch (e) {}
+        }
+      }
+
+      window.__wsAudio = { contexts: audioContexts, unlock: unlockAudio, suspend: suspendAudio };
+
+      // 首次触摸/点击/按键即解锁；启动按钮会再次显式调用。
+      document.addEventListener("pointerdown", unlockAudio, true);
+      document.addEventListener("touchstart", unlockAudio, { capture: true, passive: true });
+      document.addEventListener("keydown", unlockAudio, true);
+
+      var PRODUCT_NAME = "西洋手账";
+      var IS_MOBILE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+      var IS_WECHAT = /MicroMessenger/i.test(navigator.userAgent);
+      var isLoaded = false;
+      var unityInstance = null;
+
+      var entry = document.getElementById("entry");
+      var ending = document.getElementById("ending");
+      var errorScreen = document.getElementById("error");
+      var errorMessage = document.getElementById("error-message");
+      var loadingTitle = document.getElementById("loading-title");
+      var progress = document.getElementById("progress");
+      var progressFill = document.getElementById("progress-fill");
+      var progressPercent = document.getElementById("progress-percent");
+      var loadingHint = document.getElementById("loading-hint");
+      var startWrap = document.getElementById("start-wrap");
+      var startButton = document.getElementById("start-button");
+      var againButton = document.getElementById("again-button");
+      var backButton = document.getElementById("back-button");
+      var reloadButton = document.getElementById("reload-button");
+      var warningBanner = document.getElementById("unity-warning");
+      var canvas = document.getElementById("unity-canvas");
+
+      document.body.classList.toggle("is-mobile", IS_MOBILE);
+      if (IS_WECHAT) {
+        document.getElementById("wechat-loading-hint").hidden = false;
+        document.getElementById("wechat-start-hint").hidden = false;
+      }
+
+      // iOS Safari 地址栏收放时，用实际可视高度锁定容器，避免底部被裁。
+      function setAppHeight() {
+        var h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+        document.documentElement.style.setProperty("--app-height", Math.round(h) + "px");
+      }
+      setAppHeight();
+      window.addEventListener("resize", setAppHeight, { passive: true });
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", setAppHeight, { passive: true });
+      }
+
+      function setProgress(value) {
+        var percent = Math.max(0, Math.min(100, Math.round(value * 100)));
+        progressFill.style.width = percent + "%";
+        progressPercent.textContent = String(percent);
+        progress.setAttribute("aria-valuenow", String(percent));
+      }
+
+      function showError(title, message) {
+        isLoaded = true;
+        entry.hidden = true;
+        ending.hidden = true;
+        errorScreen.hidden = false;
+        errorMessage.textContent = message || "请检查网络后重试";
+        var h = errorScreen.querySelector("h1");
+        if (h) h.textContent = title || "展卷失败";
+        if (loadingHint) loadingHint.textContent = "";
+      }
+
+      function supportsWebGL2() {
+        try {
+          var test = document.createElement("canvas");
+          return !!(window.WebGL2RenderingContext && test.getContext("webgl2"));
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function suspendUnityAudio() {
+        suspendAudio();
+      }
+
+      function showLoaded() {
+        isLoaded = true;
+        setProgress(1);
+        loadingTitle.textContent = "手账已展开";
+        progress.hidden = true;
+        loadingHint.hidden = true;
+        document.getElementById("wechat-loading-hint").hidden = true;
+        startWrap.hidden = false;
+        startButton.focus({ preventScroll: true });
+      }
+
+      function hideEntry() {
+        if (entry.hidden) return;
+        entry.classList.add("is-leaving");
+        window.setTimeout(function () {
+          entry.hidden = true;
+        }, 480);
+      }
+
+      startButton.addEventListener("click", function () {
+        unlockAudio();
+        hideEntry();
+      });
+
+      againButton.addEventListener("click", function () {
+        location.reload();
+      });
+
+      backButton.addEventListener("click", function () {
+        if (window.history.length > 1) {
+          window.history.back();
+        } else {
+          document.getElementById("ending-hint").textContent = "请直接关闭浏览器标签页";
+        }
+      });
+
+      reloadButton.addEventListener("click", function () {
+        location.reload();
+      });
+
+      // Unity C# 退出按钮在 WebGL 下调用这里：显示结束页并静音。
+      window.westernSeasEndExperience = function () {
+        if (!unityInstance) return;
+        suspendUnityAudio();
+        ending.hidden = false;
+      };
+
+      function unityShowBanner(msg, type) {
+        function updateBannerVisibility() {
+          warningBanner.style.display = warningBanner.children.length ? "block" : "none";
+        }
+        var div = document.createElement("div");
+        div.innerHTML = msg;
+        if (type === "error") {
+          div.style.background = "#a63a2b";
+          div.style.color = "#fff8ec";
+        } else if (type === "warning") {
+          div.style.background = "#e4c98d";
+          div.style.color = "#2b2118";
+        }
+        warningBanner.appendChild(div);
+        if (type !== "error") {
+          window.setTimeout(function () {
+            if (div.parentNode === warningBanner) warningBanner.removeChild(div);
+            updateBannerVisibility();
+          }, 6000);
+        }
+        updateBannerVisibility();
+      }
+
+      if (location.protocol === "file:") {
+        showError("请通过网址访问", "WebGL 版不能直接双击 index.html 打开，需要部署到 HTTP/HTTPS 静态服务器。");
+        return;
+      }
+
+      if (!supportsWebGL2()) {
+        showError("浏览器不支持 3D 渲染", "请使用 iOS 15+ Safari、最新版 Chrome/Edge，或在微信中改用“在浏览器打开”。");
+        return;
+      }
+
+      var buildUrl = "Build";
+      var loaderUrl = buildUrl + "/b23dd96997961653e2825455633aac82.loader.js";
+      var config = {
+        dataUrl: buildUrl + "/9961902391cf2880df9b61c84ccf42d6.data.unityweb",
+        frameworkUrl: buildUrl + "/6f1ae9fea727d6a6fb8486a3771bad4b.framework.js.unityweb",
+        codeUrl: buildUrl + "/361818607eb6fa84350b82329a64e741.wasm.unityweb",
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: "DefaultCompany",
+        productName: "西洋手账",
+        productVersion: "1.1",
+        showBanner: unityShowBanner
+      };
+
+      if (IS_MOBILE) {
+        // 手机端限制到 2 倍像素比：文字仍清晰，同时降低发热和显存峰值。
+        config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      }
+
+      var slowTimer = window.setTimeout(function () {
+        if (!isLoaded) {
+          loadingHint.textContent = "加载较慢，建议切换 WiFi；微信内可点右上角 ··· → 在浏览器打开";
+        }
+      }, 20000);
+
+      var script = document.createElement("script");
+      script.src = loaderUrl;
+      script.onload = function () {
+        createUnityInstance(canvas, config, function (value) {
+          setProgress(value);
+        }).then(function (instance) {
+          window.clearTimeout(slowTimer);
+          unityInstance = instance;
+          window.unityInstance = instance;
+          showLoaded();
+        }).catch(function (message) {
+          window.clearTimeout(slowTimer);
+          var text = String(message || "");
+          if (/wasm|fetch|network|load/i.test(text)) {
+            text = "游戏资源加载失败，请检查网络后重试。";
+          }
+          showError("展卷失败", text);
+        });
+      };
+      script.onerror = function () {
+        window.clearTimeout(slowTimer);
+        showError("展卷失败", "加载器下载失败，请检查网络或服务器路径。");
+      };
+      document.body.appendChild(script);
+    })();
+  </script>
+</body>
+</html>
